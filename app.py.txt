@@ -1,0 +1,68 @@
+from flask import Flask, request, jsonify
+import joblib
+import re
+from sklearn.metrics.pairwise import cosine_similarity
+
+app = Flask(__name__)
+
+# تحميل الموديل
+model = joblib.load("dna_logistic_model.pkl")
+sim_vectorizer = joblib.load("similarity_vectorizer.pkl")
+X_sim = joblib.load("similarity_matrix.pkl")
+df_cancer = joblib.load("cancer_database.pkl")
+
+def get_kmers(sequence, k=6):
+    return " ".join(sequence[i:i+k] for i in range(len(sequence)-k+1))
+
+def extract_mutation_from_description(description):
+    genes = ["TP53","KRAS","EGFR","BRCA1","BRCA2","HER2","APC","PTEN"]
+    for gene in genes:
+        if re.search(rf"\b{gene}\b", description, re.IGNORECASE):
+            return gene
+    return "Unknown"
+
+def predict_sequence(sequence):
+
+    sequence = sequence.upper()
+
+    if len(sequence) < 50:
+        return {"error":"Minimum 50 base pairs required"}
+
+    if not set(sequence).issubset(set("ACGT")):
+        return {"error":"Invalid DNA characters"}
+
+    kmers = get_kmers(sequence)
+    pred = model.predict([kmers])[0]
+
+    if pred == 0:
+        return {
+            "status":"Healthy",
+            "mutation":"-",
+            "description":"No pathogenic alteration detected",
+            "risk":"Low"
+        }
+
+    input_vec = sim_vectorizer.transform([kmers])
+    similarities = cosine_similarity(input_vec, X_sim)[0]
+    idx = similarities.argmax()
+
+    row = df_cancer.iloc[idx]
+    mutation = extract_mutation_from_description(row["description"])
+
+    return {
+        "status":"Cancer",
+        "mutation":mutation,
+        "description":row["description"],
+        "risk":row["risk_level"]
+    }
+
+@app.route("/")
+def home():
+    return "DNA API Running"
+
+@app.route("/analyze", methods=["POST"])
+def analyze():
+    data = request.json
+    sequence = data.get("sequence","")
+    result = predict_sequence(sequence)
+    return jsonify(result)
